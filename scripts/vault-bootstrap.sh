@@ -38,16 +38,26 @@ initialize() {
   fi
 }
 
+# Unseal vault-s if it is sealed. Called again after the cluster nodes start,
+# because podman-compose also recreates a service's depends_on targets on
+# --force-recreate, which restarts vault-s and seals it again (found 2026-12-11).
+unseal_vault_s() {
+  local key
+  vault_node vault-s
+  vault_wait reachable
+  if vault_json | jq -e '.sealed' >/dev/null; then
+    key=$(jq -er '.unseal_keys_b64[0]' "$VAULT_STATE/vault-s-init.json")
+    vault operator unseal "$key" >/dev/null
+    unset key
+  fi
+  vault_wait unsealed
+}
+
 compose up -d vault-s
 vault_node vault-s
 vault_wait reachable
 initialize vault-s -key-shares=1 -key-threshold=1
-if vault_json | jq -e '.sealed' >/dev/null; then
-  key=$(jq -er '.unseal_keys_b64[0]' "$VAULT_STATE/vault-s-init.json")
-  vault operator unseal "$key" >/dev/null
-  unset key
-fi
-vault_wait unsealed
+unseal_vault_s
 vault_root vault-s
 if ! vault secrets list -format=json | jq -e 'has("transit/")' >/dev/null; then
   vault secrets enable transit >/dev/null
@@ -80,6 +90,7 @@ if [ "$token_valid" = false ]; then
 else
   compose up -d vault-1 vault-2 vault-3
 fi
+unseal_vault_s
 vault_node vault-1
 vault_wait reachable
 initialize cluster -recovery-shares=1 -recovery-threshold=1
